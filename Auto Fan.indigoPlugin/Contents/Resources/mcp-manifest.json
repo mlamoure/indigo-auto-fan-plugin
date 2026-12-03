@@ -1,0 +1,315 @@
+{
+  "manifest_version": 1,
+  "provider": {
+    "plugin_id": "com.vtmikel.autofan",
+    "display_name": "Auto Fan"
+  },
+  "tool_prefix": "autofan",
+  "invoke_action_id": "mcp_tool_invoke",
+  "tools": [
+    {
+      "name": "get_config",
+      "description": "Return the whole Auto Fan configuration: plugin_config (global settings) and zones (each zone's fan, sensors, per-season ideal temperatures, night windows, fan curves, comfort offsets, speed modifiers and lock rules). Zones are addressed by name in every other tool.",
+      "write": false,
+      "timeout_seconds": 15,
+      "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "list_zones",
+      "description": "List the zones by name with their fan device id, Indigo zone device id and live state: enabled (the zone's Indigo device 'Auto Fan - <zone>' is on), locked (a manual fan change is being respected), temporary comfort offset and open recommendation count. Also returns plugin_enabled.",
+      "write": false,
+      "timeout_seconds": 15,
+      "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "get_zone",
+      "description": "Return one zone's full configuration by name (case-insensitive match accepted when unique).",
+      "write": false,
+      "timeout_seconds": 15,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string", "description": "The zone's name, e.g. from list_zones."}
+        },
+        "required": ["zone_name"]
+      }
+    },
+    {
+      "name": "get_zone_status",
+      "description": "Explain what a zone's fan is doing right now and why: season and night window, each temperature sensor reading and the average, configured and effective ideal temperature (with comfort offsets), the temperature gap, the curve speed, each speed modifier's effect, the target and current fan speed, lock (rule, reason, expiry) and comfort offsets. Omit zone_name for every zone. Use this to answer 'why is the fan at 43%?' before changing anything.",
+      "write": false,
+      "timeout_seconds": 20,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string", "description": "Optional: one zone; omit for all zones."}
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "create_zone",
+      "description": "Create a zone. name, fan_dev_id and at least one temp_sensor_dev_ids entry are required; every omitted setting gets the editor's defaults (seasonal ideal 72°F static, default curve, night 22:00-08:00, no modifiers). The plugin creates the zone's Indigo device 'Auto Fan - <name>' and starts driving the fan at once. Seasonal settings are easier to set afterwards with update_zone_season. Use dry_run to validate first. Every save takes an automatic backup (newest 20 kept) and reloads Auto Fan: locks and comfort offsets carry over, and every zone is re-evaluated immediately.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone": {
+            "type": "object",
+            "description": "The zone. Shape as returned by get_zone; zone_index, indigo_dev_id and enabled are managed by the plugin and refused.",
+            "properties": {
+              "name": {"type": "string", "description": "Zone name, unique; usually the room."},
+              "fan_dev_id": {"type": "integer", "description": "Indigo device id of the fan (speed control, dimmer, relay or BAF fan)."},
+              "temp_sensor_dev_ids": {"type": "array", "items": {"type": "integer"}, "description": "Temperature sensor device ids; several are averaged."},
+              "presence_dev_ids": {"type": "array", "items": {"type": "integer"}, "description": "Motion/presence sensor device ids (extend day locks while occupied)."},
+              "humidity_dev_ids": {"type": "array", "items": {"type": "integer"}, "description": "Humidity sensor device ids for the humidity modifier."},
+              "thermostat_dev_id": {"type": "integer", "description": "Thermostat device id (HVAC modifiers, or ideal temperature source 'thermostat')."},
+              "lock_duration": {"type": "integer", "description": "Minutes a manual fan change is respected; -1 uses the plugin default."},
+              "lock_extension_duration": {"type": "integer", "description": "Minutes presence extends a lock by; -1 uses the plugin default."},
+              "hold_locks_at_night": {"type": "string", "enum": ["inherit", "on", "off"], "description": "A manual change inside the night window locks until the window ends; inherit follows the plugin setting."},
+              "learning_mode": {"type": "string", "enum": ["inherit", "suggest", "off"], "description": "Comfort learning (beta) for this zone."},
+              "modifiers": {"type": "object", "description": "Speed modifiers: hvac_cooling_active {speed_boost_pct, clamp_min_pct}, hvac_heating_active {speed_adjust_pct, clamp_min_pct}, humidity {speed_boost_pct, threshold}, away {clamp_max_pct}, nighttime {<season>: {clamp_min_pct, clamp_max_pct}}. Percentages in steps of 10."},
+              "seasonal_ideal_temp": {"type": "object", "description": "{<season>: {source: static|variable|thermostat, value, var_id, max_temp_enabled, max_temp_value}}"},
+              "night_window": {"type": "object", "description": "{<season>: {start_hour, end_hour}} (0-23)."},
+              "seasonal_curves": {"type": "object", "description": "{<season>: {temperature_range (1-5 °F), num_points, points: [{offset, speed}]}}"},
+              "comfort_offset": {"type": "object", "description": "Standing comfort offsets {<season>: {day, night}} in °F, ±3 in 0.5 steps; negative = cooler (more fan)."}
+            },
+            "required": ["name", "fan_dev_id", "temp_sensor_dev_ids"]
+          },
+          "dry_run": {"type": "boolean", "description": "Validate and return the change without saving.", "default": false}
+        },
+        "required": ["zone"]
+      }
+    },
+    {
+      "name": "update_zone",
+      "description": "Change a zone's settings. Objects merge field by field at every level; arrays, scalars and null replace the old value (null clears an optional device). Renaming is refused (the zone's history is kept by name), as are zone_index, indigo_dev_id and enabled (turn the zone's Indigo device on or off instead). For per-season settings prefer update_zone_season. Changing a setting comfort learning may recommend (comfort offsets, night limits, lock rules) counts as a hand edit: open recommendations for it are dismissed. Returns the changed paths. Every save takes an automatic backup and reloads Auto Fan; locks and comfort offsets carry over.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string", "description": "The zone to change."},
+          "zone": {"type": "object", "description": "Partial zone: any subset of the create_zone zone properties."},
+          "dry_run": {"type": "boolean", "description": "Validate and return the change without saving.", "default": false}
+        },
+        "required": ["zone_name", "zone"]
+      }
+    },
+    {
+      "name": "update_zone_season",
+      "description": "Change a zone's per-season settings for one or more seasons in a single save: ideal temperature, night window, night speed limits, standing comfort offset and fan curve. Give only what changes. fan_curve takes either points [{offset, speed}] (offsets strictly increasing, within ±temperature_range) or speeds (3-11 fan %, lowest offset first, spread evenly over ±temperature_range); temperature_range alone stretches the existing curve. Changing a comfort offset, night limits or lock rule counts as a hand edit for comfort learning. Returns the changed paths and the resulting season settings.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string", "description": "The zone to change."},
+          "seasons": {"type": "array", "items": {"type": "string", "enum": ["spring", "summer", "fall", "winter"]}, "minItems": 1, "description": "Seasons to apply the change to."},
+          "ideal_temp": {
+            "type": "object",
+            "description": "Ideal temperature for the season.",
+            "properties": {
+              "source": {"type": "string", "enum": ["static", "variable", "thermostat"], "description": "Where the ideal comes from."},
+              "value": {"type": "number", "description": "Static ideal temperature, °F."},
+              "var_id": {"type": "integer", "description": "Variable holding the ideal (source 'variable')."},
+              "max_temp_enabled": {"type": "boolean", "description": "Cap the ideal at max_temp_value."},
+              "max_temp_value": {"type": "number", "description": "Highest ideal temperature, °F."}
+            }
+          },
+          "night_window": {
+            "type": "object",
+            "description": "Night hours for the season (night locks, night limits).",
+            "properties": {
+              "start_hour": {"type": "integer", "minimum": 0, "maximum": 23},
+              "end_hour": {"type": "integer", "minimum": 0, "maximum": 23}
+            }
+          },
+          "night_speed_limits": {
+            "type": "object",
+            "description": "Fan speed limits inside the night window (the Nighttime modifier).",
+            "properties": {
+              "min_pct": {"type": "integer", "enum": [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]},
+              "max_pct": {"type": "integer", "enum": [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]}
+            }
+          },
+          "comfort_offset": {
+            "type": "object",
+            "description": "Standing comfort offset in °F, ±3 in 0.5 steps; negative = cooler (more fan).",
+            "properties": {
+              "day": {"type": "number"},
+              "night": {"type": "number"}
+            }
+          },
+          "fan_curve": {
+            "type": "object",
+            "description": "Fan speed by how far the room is from the ideal.",
+            "properties": {
+              "temperature_range": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Curve spans ±this many °F."},
+              "points": {"type": "array", "items": {"type": "object", "properties": {"offset": {"type": "number"}, "speed": {"type": "number", "minimum": 0, "maximum": 100}}, "required": ["offset", "speed"]}},
+              "speeds": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 100}, "minItems": 3, "maxItems": 11}
+            }
+          },
+          "dry_run": {"type": "boolean", "description": "Validate and return the change without saving.", "default": false}
+        },
+        "required": ["zone_name", "seasons"]
+      }
+    },
+    {
+      "name": "delete_zone",
+      "description": "Delete a zone by its exact name. Auto Fan stops driving that fan and deletes the zone's own Indigo device ('Auto Fan - <zone>'), so triggers or control pages that use that device lose it. The zone's manual-change records stay in the history. Confirm with the person before calling.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string", "description": "The zone to delete."}
+        },
+        "required": ["zone_name"]
+      }
+    },
+    {
+      "name": "update_plugin_config",
+      "description": "Change global Auto Fan settings (supplied keys replace existing ones): default_lock_duration and default_lock_extension_duration (minutes), hold_locks_at_night, max_lock_hours, daily_reset_hour (0-23: when temporary offsets end and learning runs), learning_mode (suggest|off), weather_dev_id, away_var_id and away_var_home_value ('true'|'false'), season_detection_mode (automatic|variable), hemisphere (north|south), season_var_id. Every save takes an automatic backup and reloads Auto Fan.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plugin_config": {
+            "type": "object",
+            "properties": {
+              "default_lock_duration": {"type": "integer"},
+              "default_lock_extension_duration": {"type": "integer"},
+              "hold_locks_at_night": {"type": "boolean"},
+              "max_lock_hours": {"type": "integer"},
+              "daily_reset_hour": {"type": "integer", "minimum": 0, "maximum": 23},
+              "learning_mode": {"type": "string", "enum": ["suggest", "off"]},
+              "weather_dev_id": {"type": "integer"},
+              "away_var_id": {"type": "integer"},
+              "away_var_home_value": {"type": "string", "enum": ["true", "false"]},
+              "season_detection_mode": {"type": "string", "enum": ["automatic", "variable"]},
+              "hemisphere": {"type": "string", "enum": ["north", "south"]},
+              "season_var_id": {"type": "integer"}
+            }
+          },
+          "dry_run": {"type": "boolean", "description": "Validate and return the change without saving.", "default": false}
+        },
+        "required": ["plugin_config"]
+      }
+    },
+    {
+      "name": "set_comfort_offset",
+      "description": "Make a zone feel warmer or cooler for a while without touching its settings: adds a temporary offset to the zone's ideal temperature (negative = cooler = more fan), ±3°F in 0.5 steps, until the night window ends, the night window starts, the daily reset hour, or a number of hours. Replaces any temporary offset already set and re-evaluates the fan at once. Prefer this over setting the fan speed directly for 'make it cooler/warmer' requests: a direct speed change is recorded as a manual change (lock + learning evidence).",
+      "write": true,
+      "timeout_seconds": 30,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string"},
+          "offset": {"type": "number", "minimum": -3, "maximum": 3, "description": "°F added to the ideal; not 0."},
+          "until": {"type": "string", "enum": ["night_end", "night_start", "daily_reset", "hours"], "default": "daily_reset"},
+          "hours": {"type": "number", "description": "With until 'hours': how long, up to 24."}
+        },
+        "required": ["zone_name", "offset"]
+      }
+    },
+    {
+      "name": "clear_comfort_offset",
+      "description": "Remove a zone's temporary comfort offset now and re-evaluate the fan. The standing per-season offset is a setting (update_zone_season) and is not affected.",
+      "write": true,
+      "timeout_seconds": 30,
+      "inputSchema": {
+        "type": "object",
+        "properties": {"zone_name": {"type": "string"}},
+        "required": ["zone_name"]
+      }
+    },
+    {
+      "name": "clear_lock",
+      "description": "Release the lock a manual fan change put on a zone (or on every zone) so Auto Fan takes over the fan again immediately. Give zone_name, or all_zones=true.",
+      "write": true,
+      "timeout_seconds": 30,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string"},
+          "all_zones": {"type": "boolean", "default": false}
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_recommendations",
+      "description": "List comfort-learning (beta) recommendations, newest first: proposed changes to a zone's standing comfort offset, night speed limits or lock rule, derived from manual fan changes, with the evidence, and for applied ones the 14-day watch and its result. status defaults to open.",
+      "write": false,
+      "timeout_seconds": 15,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "zone_name": {"type": "string", "description": "Optional: one zone."},
+          "status": {"type": "string", "enum": ["open", "applied", "dismissed", "superseded", "withdrawn", "confirmed", "watch_inconclusive", "watch_failed", "all"], "default": "open"}
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "decide_recommendation",
+      "description": "Apply or dismiss an open comfort-learning recommendation. apply writes the proposed setting into the config (with a backup), reloads Auto Fan and starts a 14-day watch that can recommend a revert; dismiss closes it. Only on a person's explicit decision.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rec_id": {"type": "string", "description": "Recommendation id from list_recommendations."},
+          "decision": {"type": "string", "enum": ["apply", "dismiss"]}
+        },
+        "required": ["rec_id", "decision"]
+      }
+    },
+    {
+      "name": "get_override_summary",
+      "description": "Summarize manual fan changes (people overriding Auto Fan) per zone, season and day/night over the last N days: overrides, distinct days, mean step change versus the plugin, re-overrides soon after a lock released, releases. recent_records adds the latest raw records (room temperature, ideal, plugin vs chosen step).",
+      "write": false,
+      "timeout_seconds": 20,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "days": {"type": "integer", "minimum": 1, "maximum": 400, "default": 30},
+          "zone_name": {"type": "string", "description": "Optional: one zone."},
+          "recent_records": {"type": "integer", "minimum": 0, "maximum": 200, "default": 0}
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_backups",
+      "description": "List config backups, newest first: manual ones and the automatic ones taken before every save (newest 20 of each kept).",
+      "write": false,
+      "timeout_seconds": 15,
+      "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "create_backup",
+      "description": "Take a manual backup of the current config and return its filename. Do this before a multi-step change: a run of saves can push older automatic backups out.",
+      "write": true,
+      "timeout_seconds": 15,
+      "inputSchema": {"type": "object", "properties": {}, "required": []}
+    },
+    {
+      "name": "restore_backup",
+      "description": "Restore a config backup by filename (from list_backups) and reload Auto Fan. The current config is backed up automatically first, so a restore can itself be undone.",
+      "write": true,
+      "timeout_seconds": 60,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "backup_type": {"type": "string", "enum": ["manual", "auto"]},
+          "backup_file": {"type": "string", "description": "Backup filename from list_backups."}
+        },
+        "required": ["backup_type", "backup_file"]
+      }
+    }
+  ]
+}

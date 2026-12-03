@@ -15,6 +15,26 @@ except ImportError:
     pass
 
 
+def delete_zone_device(dev_id, zone_name: str, logger) -> bool:
+    """Delete a deleted zone's own Indigo device. Only an Auto Fan zone device
+    is ever deleted; returns True when one was."""
+    if dev_id is None:
+        return False
+    try:
+        if dev_id not in indigo.devices:
+            return False
+        dev = indigo.devices[dev_id]
+        if dev.pluginId != "com.vtmikel.autofan" or dev.deviceTypeId != "auto_fan_zone":
+            return False
+        name = dev.name
+        indigo.device.delete(dev_id)
+        logger.info(f"🗑️ Deleted zone device '{name}' (id: {dev_id}) with zone '{zone_name}'")
+        return True
+    except Exception as e:
+        logger.error(f"Could not delete the device of zone '{zone_name}': {e}")
+        return False
+
+
 def _convert_dual_curves_to_unified(old_curves: dict) -> dict:
     """Convert legacy dual cooling/warming curves to a unified fan curve."""
     # Merge all breakpoints from both curves into one list
@@ -516,6 +536,47 @@ class AutoFanConfig(AutoFanBase):
     @property
     def zones(self) -> List[FanZone]:
         return self._zones
+
+    def persist_zone_device_ids(self) -> bool:
+        """Link every zone to its Indigo device and write new links into the
+        config file (``indigo_dev_id``, with a backup). Zone devices used to be
+        found by position only, so deleting a zone moved the zones after it
+        onto the wrong devices. Returns True when the file was written."""
+        from .config_writer import load_config, save_config_with_backup
+        from .fan_zone import bind_zone_devices
+        if not self._zones:
+            return False
+        bind_zone_devices(self._zones, self.logger)
+        links = {z.zone_index: z._indigo_dev_id for z in self._zones if z._indigo_dev_id is not None}
+        if not links:
+            return False
+        try:
+            data = load_config(self._config_file)
+        except Exception as e:
+            self.logger.error(f"Could not read the config to record zone device links: {e}")
+            return False
+        zones_d = data.get("zones", [])
+        if len(zones_d) != len(self._zones):
+            return False   # the file changed underneath; the next reload links again
+        changed = False
+        for idx, zone_d in enumerate(zones_d):
+            dev_id = links.get(idx)
+            if (dev_id is not None and zone_d.get("name") == self._zones[idx].name
+                    and zone_d.get("indigo_dev_id") != dev_id):
+                zone_d["indigo_dev_id"] = dev_id
+                changed = True
+        if not changed:
+            return False
+        try:
+            backup = save_config_with_backup(self._config_file, data)
+        except Exception as e:
+            self.logger.error(f"Could not record zone device links in the config: {e}")
+            return False
+        self.logger.info(
+            "🔗 Zone device links recorded in the config"
+            + (f" (previous copy: {os.path.basename(backup)})" if backup else "")
+        )
+        return True
 
     @property
     def indigo_dev(self):

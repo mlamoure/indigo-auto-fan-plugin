@@ -12,6 +12,8 @@ from typing import Any, Dict, Optional, Union, TYPE_CHECKING
 if TYPE_CHECKING:
     from flask import Flask
 
+from auto_fan.config_writer import unique_backup_path
+
 from .tools.indigo_api_tools import (
     indigo_get_all_house_devices,
     indigo_get_all_house_variables,
@@ -69,25 +71,41 @@ class WebConfigEditor:
 
         return data
 
-    def save_config(self, config_data: Dict[str, Any]) -> None:
+    def load_config_strict(self) -> Dict[str, Any]:
+        """Load the JSON config, raising on a missing or unreadable file.
+
+        load_config() falls back to an empty config, which is fine for showing
+        a page but would let a write replace every zone; tools that change the
+        config read it with this instead."""
+        with open(self.config_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("the config file does not hold a JSON object")
+        return data
+
+    def save_config(self, config_data: Dict[str, Any]) -> Optional[str]:
         """
         Save the configuration JSON atomically and prune old backups.
+        Returns the filename of the automatic backup of the previous file
+        (None when there was no file).
         """
         # Ensure auto backup directory exists
         self.auto_backup_dir.mkdir(parents=True, exist_ok=True)
 
-        # Automatic backup
+        # Automatic backup (never overwrites an earlier one)
+        backup = None
         if self.config_file.exists():
-            timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-            backup = self.auto_backup_dir / f"auto_backup_{timestamp}.json"
+            backup = Path(unique_backup_path(str(self.auto_backup_dir), "auto_backup_"))
             shutil.copy2(self.config_file, backup)
             self._prune_backups(
                 str(self.auto_backup_dir), keep=20, prefix="auto_backup_"
             )
 
-        # Write new config
-        with self.config_file.open("w") as f:
+        # Write new config atomically: a crash mid-write never leaves half a file
+        tmp = self.config_file.with_name(self.config_file.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
             json.dump(config_data, f, indent=2)
+        os.replace(tmp, self.config_file)
 
         # Notify plugin to reload config immediately if callback is registered
         try:
@@ -103,19 +121,22 @@ class WebConfigEditor:
                 cb()
         except Exception as e:
             logger.error(f"Error running reload_config_cb: {e}")
+        return backup.name if backup else None
 
-    def create_manual_backup(self) -> None:
+    def create_manual_backup(self) -> Optional[str]:
         """
-        Manually back up the config and prune old backups.
+        Manually back up the config and prune old backups. Returns the
+        backup's filename (None when there is no config file).
         """
         # Ensure manual backup directory exists
         self.backup_dir.mkdir(parents=True, exist_ok=True)
 
         if self.config_file.exists():
-            timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-            backup = self.backup_dir / f"manual_backup_{timestamp}.json"
+            backup = unique_backup_path(str(self.backup_dir), "manual_backup_")
             shutil.copy2(self.config_file, backup)
             self._prune_backups(str(self.backup_dir), keep=20, prefix="manual_backup_")
+            return os.path.basename(backup)
+        return None
 
     def list_manual_backups(self):
         return [

@@ -67,7 +67,8 @@
                 <td>{{ backup.filename }}</td>
                 <td>
                     {% set backup_timestamp = backup.filename|replace('manual_backup_', '')|replace('.json', '') %}
-                    {% if backup_timestamp|length == 14 %}
+                    {# names may carry a _02 suffix after the 14-digit timestamp #}
+                    {% if backup_timestamp|length >= 14 %}
                     {% set formatted_date = backup_timestamp[0:4] ~ '-' ~ backup_timestamp[4:6] ~ '-' ~
                     backup_timestamp[6:8] ~ ' ' ~ backup_timestamp[8:10] ~ ':' ~ backup_timestamp[10:12] ~ ':' ~
                     backup_timestamp[12:14] %}
@@ -116,7 +117,8 @@
                 <td>{{ backup.filename }}</td>
                 <td>
                     {% set backup_timestamp = backup.filename|replace('auto_backup_', '')|replace('.json', '') %}
-                    {% if backup_timestamp|length == 14 %}
+                    {# names may carry a _02 suffix after the 14-digit timestamp #}
+                    {% if backup_timestamp|length >= 14 %}
                     {% set formatted_date = backup_timestamp[0:4] ~ '-' ~ backup_timestamp[4:6] ~ '-' ~
                     backup_timestamp[6:8] ~ ' ' ~ backup_timestamp[8:10] ~ ':' ~ backup_timestamp[10:12] ~ ':' ~
                     backup_timestamp[12:14] %}

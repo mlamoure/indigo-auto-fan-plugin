@@ -70,6 +70,9 @@ class Device:
     def replaceOnServer(self):
         pass
 
+    def replacePluginPropsOnServer(self, props):
+        self.pluginProps = dict(props)
+
     def updateStatesOnServer(self, state_list):
         pass
 
@@ -128,6 +131,9 @@ indigo_stub.dimmer = types.SimpleNamespace(
 
 
 def _create_device(*a, **k):
+    # Real Indigo refuses a second device with the same name
+    if any(d.name == k.get("name") for d in indigo_stub.devices.values()):
+        raise ValueError("NameNotUniqueError")
     new_id = max(indigo_stub.devices.keys(), default=0) + 1
     dev = Device(
         new_id,

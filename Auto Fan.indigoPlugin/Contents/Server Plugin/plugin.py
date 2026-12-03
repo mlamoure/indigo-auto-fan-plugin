@@ -30,6 +30,8 @@ class Plugin(indigo.PluginBase):
 
         self._agent = None
         self._iws_web_handler = None
+        self._config_editor = None
+        self._tool_dispatcher = None
         self._log_non_events = bool(plugin_prefs.get("log_non_events", False))
 
         # Configure logging
@@ -96,6 +98,13 @@ class Plugin(indigo.PluginBase):
         indigo.variables.subscribeToChanges()
 
         self._init_config_and_agent()
+
+        # Tell MCP Advanced Tools (if installed) to (re)read this plugin's
+        # tool manifest; a harmless no-op when nobody subscribes
+        try:
+            indigo.server.broadcastToSubscribers("mcp_tools_updated")
+        except Exception as e:
+            self.logger.debug(f"mcp_tools_updated broadcast failed: {e}")
 
         # Log web config URLs
         self.logger.info("🌐 Web Configuration Interface:")
@@ -184,6 +193,9 @@ class Plugin(indigo.PluginBase):
         state_dir = os.path.join(config_dir, "state")
         config = AutoFanConfig(conf_path, state_dir=state_dir)
         config.log_non_events = self._log_non_events
+        # Record each zone's device id in the config so the link follows the
+        # zone through deletes and renames (writes the file only when new)
+        config.persist_zone_device_ids()
         self._agent = AutoFanAgent(config)
         self._agent.reload_config_callback = self._init_config_and_agent
 
@@ -198,26 +210,29 @@ class Plugin(indigo.PluginBase):
 
         self._agent.process_all_zones()
 
+    def _get_config_editor(self):
+        """The config file editor shared by the web pages and the MCP tools."""
+        if self._config_editor is None:
+            from config_web_editor.config_editor import WebConfigEditor
+
+            current_dir = os.getcwd()
+            config_dir = os.path.dirname(self._config_file_str)
+            self._config_editor = WebConfigEditor(
+                self._config_file_str,
+                os.path.join(current_dir, "config_web_editor/config/config_schema.json"),
+                os.path.join(config_dir, "backups"),
+                os.path.join(config_dir, "auto_backups"),
+                flask_app=None,
+            )
+            self._config_editor.reload_config_callback = self._init_config_and_agent
+        return self._config_editor
+
     def _init_iws_web_handler(self):
         """Initialize the IWS web handler for the configuration interface."""
         try:
-            from config_web_editor.config_editor import WebConfigEditor
             from config_web_editor.iws_web_handler import IWSWebHandler
 
-            current_dir = os.getcwd()
-            schema_file = os.path.join(current_dir, "config_web_editor/config/config_schema.json")
-            backup_dir = os.path.join(os.path.dirname(self._config_file_str), "backups")
-            auto_backup_dir = os.path.join(os.path.dirname(self._config_file_str), "auto_backups")
-
-            config_editor = WebConfigEditor(
-                self._config_file_str,
-                schema_file,
-                backup_dir,
-                auto_backup_dir,
-                flask_app=None,
-            )
-
-            config_editor.reload_config_callback = self._init_config_and_agent
+            config_editor = self._get_config_editor()
 
             self._iws_web_handler = IWSWebHandler(
                 config_editor=config_editor,
@@ -347,16 +362,16 @@ class Plugin(indigo.PluginBase):
         if dev_type == "auto_fan_config":
             self._agent.process_all_zones()
         else:
-            zone_index = int(dev.pluginProps.get("zone_index", -1))
             zone = next(
-                (z for z in self._agent.config.zones if z.zone_index == zone_index),
+                (z for z in self._agent.config.zones
+                 if z._indigo_dev_id is not None and z._indigo_dev_id == dev.id),
                 None,
             )
             if zone:
                 self._agent.process_zone(zone)
             else:
                 self.logger.error(
-                    f"actionControlDevice: Zone with index {zone_index} not found."
+                    f"actionControlDevice: no zone uses device '{dev.name}' (id: {dev.id})."
                 )
 
     def _build_schema_state_definitions(self, dev, field_schemas):
@@ -429,6 +444,32 @@ class Plugin(indigo.PluginBase):
                 states.extend(self._build_zone_runtime_state_definitions(dev))
 
         return states
+
+    def handle_mcp_tool_invoke(self, action, dev=None, caller_waiting_for_result=True):
+        """MCP tool provider endpoint, called by MCP Advanced Tools
+        (com.vtmikel.mcp_server) through executeAction. The tool name and a
+        JSON-string arguments payload arrive in action.props; the reply is
+        always a JSON-string envelope (see mcp_api.tool_dispatcher). The tool
+        modules are imported here, lazily, so they can never break startup."""
+        try:
+            if self._tool_dispatcher is None:
+                from mcp_api.tool_service import ToolService
+                from mcp_api.tool_dispatcher import ToolDispatcher
+
+                self._tool_dispatcher = ToolDispatcher(
+                    ToolService(self._get_config_editor(), agent_provider=lambda: self._agent)
+                )
+        except Exception as e:
+            self.logger.exception("Failed to initialize the MCP tool dispatcher")
+            return json.dumps({
+                "status": "error",
+                "error": {"type": "internal",
+                          "message": f"MCP tool dispatcher failed to initialize: {e}"},
+            })
+
+        tool = action.props.get("tool", "")
+        arguments = action.props.get("arguments", "{}")
+        return self._tool_dispatcher.dispatch(tool, arguments)
 
     def handle_web_ui(self, action, dev=None, callerWaitingForResult=True):
         """Handle web UI requests through Indigo IWS."""

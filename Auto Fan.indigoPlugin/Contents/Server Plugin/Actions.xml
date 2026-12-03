@@ -95,6 +95,11 @@
             </Field>
         </ConfigUI>
     </Action>
+    <!-- MCP tool provider endpoint, called only by MCP Advanced Tools -->
+    <Action id="mcp_tool_invoke" uiPath="hidden">
+        <Name>MCP Tool Invocation Endpoint</Name>
+        <CallbackMethod>handle_mcp_tool_invoke</CallbackMethod>
+    </Action>
     <!-- IWS Actions for Web Configuration Interface -->
     <Action id="web_ui" uiPath="hidden">
         <Name>Web UI Handler</Name>

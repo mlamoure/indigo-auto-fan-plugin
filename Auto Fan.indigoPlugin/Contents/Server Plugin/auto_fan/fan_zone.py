@@ -1113,61 +1113,73 @@ class FanZone(AutoFanBase):
 
     # ---- Indigo Device Sync ----
 
-    @property
-    def indigo_dev(self):
-        """Retrieve or create the Indigo device for this zone."""
-        if self._indigo_dev_create_failed:
-            return None
-        if self._indigo_dev_id is not None:
-            try:
-                return indigo.devices[self._indigo_dev_id]
-            except Exception:
-                pass
+    @staticmethod
+    def _is_zone_device(dev) -> bool:
+        return dev.pluginId == "com.vtmikel.autofan" and dev.deviceTypeId == "auto_fan_zone"
 
-        # Search for existing device
-        for d in indigo.devices:
-            if (
-                d.pluginId == "com.vtmikel.autofan"
-                and d.deviceTypeId == "auto_fan_zone"
-                and int(d.pluginProps.get("zone_index", -1)) == self.zone_index
-            ):
-                self._indigo_dev_id = d.id
-                return d
+    def _keep_zone_index_prop(self, dev) -> None:
+        """Keep the device's zone_index prop at the zone's current position
+        (the position fallback for configs without device ids reads it)."""
+        try:
+            if int(dev.pluginProps.get("zone_index", -1)) != self.zone_index:
+                props = dev.pluginProps
+                props["zone_index"] = str(self.zone_index)
+                dev.replacePluginPropsOnServer(props)
+        except Exception as e:
+            self._debug_log(f"Could not update zone_index on '{dev.name}': {e}")
 
-        # Create new device
-        expected_name = f"Auto Fan - {self.name}"
+    def _create_indigo_dev(self, taken_names: set):
+        """Create this zone's device under a name no other device has."""
+        base = f"{ZONE_DEVICE_PREFIX}{self.name}"
+        name, n = base, 2
+        while name in taken_names:
+            name, n = f"{base} ({n})", n + 1
         try:
             dev = indigo.device.create(
                 protocol=indigo.kProtocol.Plugin,
-                name=expected_name,
+                name=name,
                 address="",
                 deviceTypeId="auto_fan_zone",
                 props={"zone_index": str(self.zone_index)},
             )
-            self._indigo_dev_id = dev.id
-            indigo.device.turnOn(dev.id)
-            self.logger.info(
-                f"🆕 Created Indigo device for zone '{self.name}' (id: {dev.id})"
-            )
-            return dev
         except Exception as e:
-            # If name already exists, adopt the existing device
-            for d in indigo.devices:
-                if (
-                    d.pluginId == "com.vtmikel.autofan"
-                    and d.deviceTypeId == "auto_fan_zone"
-                    and d.name == expected_name
-                ):
-                    self._indigo_dev_id = d.id
-                    props = d.pluginProps
-                    props["zone_index"] = str(self.zone_index)
-                    d.replacePluginPropsOnServer(props)
-                    self.logger.info(
-                        f"🔗 Adopted existing device '{d.name}' (id: {d.id}) for zone '{self.name}'"
-                    )
-                    return d
             self._indigo_dev_create_failed = True
             self.logger.error(f"Error creating zone device for '{self.name}': {e}")
+            return None
+        taken_names.add(name)
+        self._indigo_dev_id = dev.id
+        indigo.device.turnOn(dev.id)
+        self.logger.info(f"🆕 Created Indigo device '{name}' for zone '{self.name}' (id: {dev.id})")
+        return dev
+
+    @property
+    def indigo_dev(self):
+        """This zone's Indigo device ('Auto Fan - <zone>').
+
+        The link is the device id kept in the zone's config (``indigo_dev_id``),
+        so it follows the zone when zones before it are deleted or it is
+        renamed. A zone without a valid link is linked together with every
+        other zone (bind_zone_devices), so no two zones ever share a device."""
+        if self._indigo_dev_create_failed:
+            return None
+        if self._indigo_dev_id is not None:
+            try:
+                if self._indigo_dev_id in indigo.devices:
+                    dev = indigo.devices[self._indigo_dev_id]
+                    if self._is_zone_device(dev):
+                        return dev
+            except Exception:
+                pass
+            self._indigo_dev_id = None
+        zones = getattr(self._config, "zones", None)
+        if not isinstance(zones, list) or self not in zones:
+            zones = [self]
+        bind_zone_devices(zones, self.logger)
+        if self._indigo_dev_id is None:
+            return None
+        try:
+            return indigo.devices[self._indigo_dev_id]
+        except Exception:
             return None
 
     def sync_indigo_device(self) -> None:
@@ -1207,3 +1219,68 @@ class FanZone(AutoFanBase):
             dev.updateStatesOnServer(state_list)
         except Exception as e:
             self.logger.error(f"Failed to sync zone device '{self.name}': {e}")
+
+
+ZONE_DEVICE_PREFIX = "Auto Fan - "
+
+
+def _zone_index_prop(dev) -> int:
+    try:
+        return int(dev.pluginProps.get("zone_index", -1))
+    except (TypeError, ValueError):
+        return -1
+
+
+def bind_zone_devices(zones: List["FanZone"], logger=None) -> None:
+    """Link every zone to its own Indigo zone device, all zones at once so no
+    device is ever linked to two zones. In order:
+
+    1. the device id kept in the zone's config, while it is still an Auto Fan
+       zone device and no earlier zone holds it;
+    2. an unlinked zone device named 'Auto Fan - <zone name>';
+    3. an unlinked zone device whose zone_index prop is the zone's position
+       (how devices were found before 2026.12.0);
+    4. a new device, under a name no other device has.
+    """
+    zone_devs = {d.id: d for d in indigo.devices if FanZone._is_zone_device(d)}
+    claimed = set()
+    unbound = []
+    for zone in zones:
+        dev_id = zone._indigo_dev_id
+        if dev_id is not None and dev_id in zone_devs and dev_id not in claimed:
+            claimed.add(dev_id)
+            continue
+        if dev_id is not None and logger is not None:
+            why = "is also linked to an earlier zone" if dev_id in claimed else "no longer exists"
+            logger.warning(f"Zone '{zone.name}': its device id {dev_id} {why}; linking it again")
+        zone._indigo_dev_id = None
+        unbound.append(zone)
+
+    for zone in list(unbound):
+        wanted = f"{ZONE_DEVICE_PREFIX}{zone.name}"
+        dev = next((d for d in zone_devs.values() if d.id not in claimed and d.name == wanted), None)
+        if dev is not None:
+            zone._indigo_dev_id = dev.id
+            claimed.add(dev.id)
+            unbound.remove(zone)
+
+    for zone in list(unbound):
+        dev = next((d for d in zone_devs.values()
+                    if d.id not in claimed and _zone_index_prop(d) == zone.zone_index), None)
+        if dev is not None:
+            zone._indigo_dev_id = dev.id
+            claimed.add(dev.id)
+            unbound.remove(zone)
+            if logger is not None:
+                logger.info(f"🔗 Zone '{zone.name}' linked to existing device '{dev.name}' (id: {dev.id})")
+
+    if unbound:
+        taken_names = {d.name for d in indigo.devices}
+        for zone in unbound:
+            zone._create_indigo_dev(taken_names)
+
+    for zone in zones:
+        dev = zone_devs.get(zone._indigo_dev_id)
+        if dev is not None:
+            zone._keep_zone_index_prop(dev)
+

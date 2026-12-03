@@ -948,6 +948,93 @@ class AutoFanAgent(AutoFanBase):
             season = get_current_season(**self.config.get_season_kwargs())
             self._log_zone_breakdown_full(zone, season, self.logger.info)
 
+    def zone_breakdown(self, zone: FanZone) -> dict:
+        """Everything that decides a zone's fan speed right now, as data: the
+        structured twin of the "Print zone temperature breakdowns" menu item
+        (used by the MCP status tool). Times are ISO 8601, local."""
+        def iso(when):
+            return when.isoformat(timespec="minutes") if when else None
+
+        season = get_current_season(**self.config.get_season_kwargs())
+        start_hour, end_hour = zone.get_night_window(season)
+        is_night = zone.is_night(season)
+        offset_active = zone.temporary_offset_active()
+        fan_name = None
+        if zone.fan_dev_id:
+            try:
+                if zone.fan_dev_id in indigo.devices:
+                    fan_name = indigo.devices[zone.fan_dev_id].name
+            except Exception:
+                pass
+
+        delta = zone.get_temperature_delta()
+        calculation = None
+        if delta is not None:
+            curve = zone.fan_curve
+            base_speed = calculate_base_speed(delta, curve)
+            final_speed, modifier_contribs = apply_modifiers(
+                base_speed=base_speed,
+                modifiers=zone.modifiers,
+                is_hvac_cooling=zone.is_hvac_cooling(),
+                is_hvac_heating=zone.is_hvac_heating(),
+                humidity=zone.get_humidity(),
+                is_home=self.config.is_home(),
+                season=season,
+                is_night=is_night,
+            )
+            calculation = {
+                "curve_speed_pct": round(base_speed, 1),
+                "modifiers": [msg for _, msg in modifier_contribs],
+                "speed_after_modifiers_pct": round(final_speed, 1),
+            }
+            info = zone._get_device_speed_info()
+            if info.get("speed_index_count"):
+                count = info["speed_index_count"]
+                idx = zone._pct_to_speed_index(final_speed, count)
+                calculation["target_step"] = f"{idx}/{count - 1}"
+                calculation["target_pct"] = zone._speed_index_to_pct(idx, count)
+            else:
+                calculation["target_pct"] = round(final_speed)
+
+        return {
+            "name": zone.name,
+            "enabled": zone.enabled,
+            "indigo_dev_id": zone._indigo_dev_id,
+            "season": season,
+            "night": {"is_night": is_night, "start_hour": start_hour, "end_hour": end_hour},
+            "fan": {
+                "dev_id": zone.fan_dev_id,
+                "name": fan_name,
+                "current_speed_pct": zone._get_current_speed_pct(),
+                "last_target_speed_pct": zone._target_speed_pct,
+            },
+            "temperature": {
+                "sensors": [{"dev_id": dev_id, "name": name, "value": value}
+                            for dev_id, name, value in zone.get_sensor_readings()],
+                "average": zone.get_current_temperature(),
+                "configured_ideal": zone.get_configured_ideal_temperature(),
+                "effective_ideal": zone.get_ideal_temperature(),
+                "ideal_breakdown": [msg for _, msg in zone.get_ideal_temperature_breakdown()],
+                "delta": delta,
+            },
+            "comfort_offset": {
+                "standing": zone.standing_offset_value(season, is_night),
+                "temporary": ({"value": zone.temporary_offset,
+                               "expires": iso(zone.temporary_offset_expires),
+                               "source": zone.temporary_offset_source} if offset_active else None),
+            },
+            "lock": {
+                "locked": bool(zone.locked),
+                "rule": zone.lock_rule if zone.locked else None,
+                "reason": zone.lock_reason if zone.locked else None,
+                "expires": iso(zone.lock_expiration) if zone.locked else None,
+            },
+            "humidity": zone.get_humidity(),
+            "outdoor_temperature": zone.get_outdoor_temperature(),
+            "calculation": calculation,
+            "open_recommendations": len(self.recommender.open_for_zone(zone.name)),
+        }
+
     def enable_all_zones(self) -> None:
         self.config.enabled = True
 
@@ -965,34 +1052,6 @@ class AutoFanAgent(AutoFanBase):
             if zone.name == zone_name:
                 zone.enabled = False
                 break
-
-    def refresh_all_indigo_devices(self) -> None:
-        """Refresh all Indigo device states and clean up stale devices."""
-        for zone in self.config.zones:
-            zone.sync_indigo_device()
-
-        # Clean up stale zone devices — collect IDs first to avoid
-        # modifying the device list during iteration
-        active_indices = {zone.zone_index for zone in self.config.zones}
-        stale_devices = []
-        for dev in indigo.devices:
-            if (
-                dev.pluginId == "com.vtmikel.autofan"
-                and dev.deviceTypeId == "auto_fan_zone"
-            ):
-                idx = int(dev.pluginProps.get("zone_index", -1))
-                if idx not in active_indices:
-                    stale_devices.append((dev.id, dev.name, idx))
-        for dev_id, dev_name, idx in stale_devices:
-            try:
-                indigo.device.delete(dev_id)
-                self.logger.info(
-                    f"Deleted stale zone device: {dev_name} (index: {idx})"
-                )
-            except Exception as e:
-                self.logger.error(
-                    f"Failed to delete stale zone device {dev_name}: {e}"
-                )
 
     def refresh_indigo_device(self, dev_id: int) -> None:
         """Refresh a specific Indigo device's state."""

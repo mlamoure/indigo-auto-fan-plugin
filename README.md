@@ -70,6 +70,18 @@ When multiple sensors for a zone update simultaneously, the plugin aggregates al
 
 Browser-based config editor accessible via Indigo's plugin menu (**Plugins → Auto Fan → Open Web Configuration**) for managing zones, curves, and modifiers.
 
+Each zone has its own Indigo device, *Auto Fan - <zone>*: turn it off to pause the zone. The config keeps each zone's device id, so deleting a zone deletes that zone's device and the other zones keep theirs.
+
+### AI Assistants (MCP Tools)
+
+Auto Fan is an MCP tool provider for the [MCP Advanced Tools](https://github.com/mlamoure/indigo-mcp-server) plugin (v2026.8.1+). With both installed, AI assistants connected to MCP Advanced Tools can read and change Auto Fan through validated tools instead of editing the JSON config file. Zones are addressed by name.
+
+- **Configuration:** `autofan_get_config`, `autofan_list_zones`, `autofan_get_zone`, `autofan_create_zone`, `autofan_update_zone`, `autofan_delete_zone`, `autofan_update_zone_season` (ideal temperature, night window, night speed limits, standing comfort offset and fan curve for one or more seasons in one save), `autofan_update_plugin_config`, and `autofan_list_backups` / `autofan_create_backup` / `autofan_restore_backup`.
+- **Right now:** `autofan_get_zone_status` explains a zone's speed (sensors, ideal, offsets, curve, each modifier, target, lock); `autofan_set_comfort_offset` / `autofan_clear_comfort_offset`; `autofan_clear_lock`.
+- **Comfort learning:** `autofan_list_recommendations`, `autofan_decide_recommendation` (apply or dismiss), `autofan_get_override_summary`.
+
+Every config change is checked against the config schema and Auto Fan's own rules (devices exist, curve offsets increase within the range, comfort offsets within ±3°F in 0.5° steps, unique zone names, at least one temperature sensor) and can be tried first with `dry_run`. Only problems the change itself introduces block it. A save takes an automatic backup, writes the file atomically and reloads the plugin: locks and comfort offsets carry over, and every zone is re-evaluated at once. Renaming a zone is refused (its history is kept by name), and a zone is enabled or disabled by turning its Indigo device on or off. Deleting a zone also deletes its own Indigo device. MCP Advanced Tools' "Allow plugin-provided tools to make changes" setting turns the changing tools off. The catalog is `Contents/Resources/mcp-manifest.json`, served by the hidden `mcp_tool_invoke` action; nothing else needs setting up, and the plugin works the same without MCP Advanced Tools.
+
 ## Installation
 
 1. Download the latest release zip

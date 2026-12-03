@@ -16,6 +16,8 @@ from werkzeug.datastructures import MultiDict
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from auto_fan.auto_fan_config import delete_zone_device
+
 from .config_editor import WebConfigEditor
 from .iws_form_helpers import generate_form_class_from_schema
 
@@ -366,7 +368,7 @@ class IWSWebHandler:
             form_data = dict_to_multidict(body_params)
 
             # Load config
-            config_data = self.config_editor.load_config()
+            config_data = self.config_editor.load_config_strict()  # a write must never start from an empty fallback
             zones_data = config_data.get("zones", [])
             zone_schema = self.config_editor.config_schema["properties"]["zones"]["items"]
 
@@ -601,19 +603,32 @@ class IWSWebHandler:
             return reply
         return self._render_zone_edit(zone_id, flash)
 
+    def _zone_device_id(self, zone_d: Dict[str, Any], index: int):
+        """The Indigo device id of the zone at ``index`` about to be deleted:
+        the running zone's link (the file's can be stale after a zone device
+        was deleted by hand and replaced), else the one kept in the config.
+        The running zones are in file order; this page addresses zones by
+        position, and two zones may share a name here."""
+        agent = self._agent()
+        zones = agent.config.zones if agent else []
+        zone = zones[index] if 0 <= index < len(zones) and zones[index].name == zone_d.get("name") else None
+        return getattr(zone, "_indigo_dev_id", None) or zone_d.get("indigo_dev_id")
+
     def _post_zone_delete(self, zone_id: str) -> Dict[str, Any]:
         """Handle zone delete."""
         flash = {}
 
         try:
-            config_data = self.config_editor.load_config()
+            config_data = self.config_editor.load_config_strict()  # a write must never start from an empty fallback
             zones_data = config_data.get("zones", [])
 
             index = int(zone_id)
             if 0 <= index < len(zones_data):
                 deleted_zone = zones_data.pop(index)
+                dev_id = self._zone_device_id(deleted_zone, index)
                 config_data["zones"] = zones_data
                 self.config_editor.save_config(config_data)
+                delete_zone_device(dev_id, deleted_zone.get("name", str(index)), logger)
                 flash["message"] = f"Zone '{deleted_zone.get('name', index)}' deleted successfully"
             else:
                 flash["error"] = "Invalid zone index"
@@ -640,7 +655,7 @@ class IWSWebHandler:
             form_data = dict_to_multidict(body_params)
             logger.debug(f"_post_plugin_config: Parsed form data keys: {list(form_data.keys())}")
 
-            config_data = self.config_editor.load_config()
+            config_data = self.config_editor.load_config_strict()  # a write must never start from an empty fallback
             plugin_schema = self.config_editor.config_schema["properties"]["plugin_config"]
 
             PluginFormClass = generate_form_class_from_schema(plugin_schema)
@@ -1078,11 +1093,8 @@ class IWSWebHandler:
                 import shutil
                 # Ensure backup directory exists
                 os.makedirs(self.config_editor.auto_backup_dir, exist_ok=True)
-                timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-                backup_path = os.path.join(
-                    self.config_editor.auto_backup_dir,
-                    f"auto_backup_{timestamp}.json"
-                )
+                from auto_fan.config_writer import unique_backup_path
+                backup_path = unique_backup_path(str(self.config_editor.auto_backup_dir), "auto_backup_")
                 shutil.copy2(self.config_editor.config_file, backup_path)
 
             # Load default config from schema

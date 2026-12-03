@@ -118,3 +118,7 @@ Where they show: the Indigo log, the zone device's `open_recommendations` state,
 ## HVAC Mode
 
 The plugin auto-detects HVAC mode from thermostat setpoints — no manual season variable needed.
+
+## AI Assistants (MCP)
+
+With the MCP Advanced Tools plugin installed, AI assistants can read and change Auto Fan through `autofan_*` tools: zone and plugin settings (with `dry_run`, schema and rule checks, and an automatic backup on every save), per-season settings in one call, a zone's live speed explanation, temporary comfort offsets, lock release, and comfort-learning recommendations. Zones are addressed by name; renaming is refused because a zone's history is kept by name. See the README for the full list.
